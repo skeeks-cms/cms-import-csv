@@ -162,6 +162,11 @@ abstract class ImportCsvHandler extends ImportHandler
         return [
             ['file_path', 'required'],
             ['file_path', 'string'],
+            ['file_path', function ($attribute) {
+                if (($error = $this->filePathError()) !== null) {
+                    $this->addError($attribute, $error);
+                }
+            }],
 
             ['csv_type', 'required'],
             ['csv_type', 'string'],
@@ -306,11 +311,79 @@ abstract class ImportCsvHandler extends ImportHandler
     protected $_root_file_path = null;
 
     /**
+     * Extensions of a file on this site that may be read as the import source.
+     */
+    const LOCAL_FILE_EXTENSIONS = ['csv', 'txt', 'tsv'];
+
+    /**
+     * @var bool allow a source address that leads to this server or a private network
+     * (a local stand, a file exchange inside the network). Set by code only.
+     */
+    public static $allowPrivateSourceHosts = false;
+
+    /**
+     * Why the source from the task settings cannot be read, or null.
+     *
+     * A file of this site: a path from the web root (`/uploads/.../file.csv`) that stays
+     * inside it and names a data file — otherwise the preview of the task would show any
+     * file the web process can read (`/../config/common/params.php`).
+     * A remote file: http or https only, and not an address of this server or of a private network.
+     * Redirects of the remote server are not checked.
+     *
+     * @return string|null
+     */
+    public function filePathError()
+    {
+        $path = $this->file_path;
+        if (!is_string($path) || $path === '') {
+            return null;
+        }
+        if (strpos($path, "\0") !== false || preg_match('/[\x00-\x1F]/', $path)) {
+            return 'Путь к файлу содержит недопустимые символы.';
+        }
+
+        if (Url::isRelative($path)) {
+            if ($path[0] !== '/' || strpos($path, '\\') !== false) {
+                return 'Путь к файлу на сайте должен начинаться с «/», например /uploads/import/file.csv.';
+            }
+            foreach (explode('/', substr($path, 1)) as $segment) {
+                if ($segment === '' || $segment[0] === '.') {
+                    return 'Путь к файлу не может содержать «..», «//» и имена, начинающиеся с точки.';
+                }
+            }
+            if (!in_array(strtolower(pathinfo($path, PATHINFO_EXTENSION)), static::LOCAL_FILE_EXTENSIONS, true)) {
+                return 'Файл импорта должен иметь расширение: '.implode(', ', static::LOCAL_FILE_EXTENSIONS).'.';
+            }
+            return null;
+        }
+
+        $scheme = strtolower((string)parse_url($path, PHP_URL_SCHEME));
+        $host = (string)parse_url($path, PHP_URL_HOST);
+        if (!in_array($scheme, ['http', 'https'], true) || $host === '') {
+            return 'Адрес файла должен начинаться с http:// или https://.';
+        }
+        if (!static::$allowPrivateSourceHosts) {
+            $host = trim($host, '[]');
+            $ips = filter_var($host, FILTER_VALIDATE_IP) ? [$host] : (gethostbynamel($host) ?: []);
+            foreach ($ips as $ip) {
+                if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+                    return 'Адрес файла ведёт на этот сервер или во внутреннюю сеть.';
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * @return bool|string
      */
     public function getRootFilePath()
     {
         if ($this->_root_file_path === null) {
+            if (($error = $this->filePathError()) !== null) {
+                throw new \yii\base\InvalidConfigException($error);
+            }
             if ($this->file_path && Url::isRelative($this->file_path)) {
                 $this->_root_file_path = \Yii::getAlias('@webroot'.$this->file_path);
             } else {
@@ -362,6 +435,10 @@ abstract class ImportCsvHandler extends ImportHandler
     public function getIsFileExists()
     {
         if (!$this->file_path) {
+            return false;
+        }
+
+        if ($this->filePathError() !== null) {
             return false;
         }
 
@@ -418,7 +495,7 @@ abstract class ImportCsvHandler extends ImportHandler
                     'class' => 'alert-danger',
                 ],
             ]);
-            echo \Yii::t('skeeks/import', 'Путь к файлу csv задан неверно или файл не существует по указанному пути');
+            echo $this->filePathError() ?: \Yii::t('skeeks/import', 'Путь к файлу csv задан неверно или файл не существует по указанному пути');
             $widget::end();
         } else {
             echo $form->field($this, 'csv_type')->label(false)->radioList(static::getCsvTypes(), ['data-form-reload' => 'true']);
