@@ -336,19 +336,25 @@ abstract class ImportCsvHandler extends ImportHandler
     {
         $path = $this->file_path;
         if (!is_string($path) || $path === '') {
-            return null;
+            return 'Укажите путь к файлу импорта.';
         }
         if (strpos($path, "\0") !== false || preg_match('/[\x00-\x1F]/', $path)) {
             return 'Путь к файлу содержит недопустимые символы.';
         }
 
         if (Url::isRelative($path)) {
-            if ($path[0] !== '/' || strpos($path, '\\') !== false) {
+            if ($path[0] !== '/' || strpos($path, '\\') !== false || strpos($path, ':') !== false) {
                 return 'Путь к файлу на сайте должен начинаться с «/», например /uploads/import/file.csv.';
             }
+            $current = \Yii::getAlias('@webroot');
+            clearstatcache(true);
             foreach (explode('/', substr($path, 1)) as $segment) {
                 if ($segment === '' || $segment[0] === '.') {
                     return 'Путь к файлу не может содержать «..», «//» и имена, начинающиеся с точки.';
+                }
+                $current .= '/' . $segment;
+                if (is_link($current)) {
+                    return 'Путь к файлу импорта не должен содержать символических ссылок.';
                 }
             }
             if (!in_array(strtolower(pathinfo($path, PATHINFO_EXTENSION)), static::LOCAL_FILE_EXTENSIONS, true)) {
@@ -380,43 +386,42 @@ abstract class ImportCsvHandler extends ImportHandler
      */
     public function getRootFilePath()
     {
+        if (($error = $this->filePathError()) !== null) {
+            throw new \yii\base\InvalidConfigException($error);
+        }
+        if (Url::isRelative($this->file_path)) {
+            return \Yii::getAlias('@webroot') . $this->file_path;
+        }
+
         if ($this->_root_file_path === null) {
-            if (($error = $this->filePathError()) !== null) {
-                throw new \yii\base\InvalidConfigException($error);
-            }
-            if ($this->file_path && Url::isRelative($this->file_path)) {
-                $this->_root_file_path = \Yii::getAlias('@webroot'.$this->file_path);
-            } else {
-
-                $tmpFile = \Yii::getAlias('@runtime/import-csv/'.md5($this->file_path).'.csv');
-                //Если существует временный файл
-                if (file_exists($tmpFile)) {
-                    //Если временный файл создан менее 5 минут назад, то можно использовать этот файл
-                    if (time() - filectime($tmpFile) <= 60 * 60 * 5) {
-                        $this->_root_file_path = $tmpFile;
-                        return $tmpFile;
-                    }
+            $tmpFile = \Yii::getAlias('@runtime/import-csv/'.md5($this->file_path).'.csv');
+            //Если существует временный файл
+            if (file_exists($tmpFile)) {
+                //Если временный файл создан менее 5 минут назад, то можно использовать этот файл
+                if (time() - filectime($tmpFile) <= 60 * 60 * 5) {
+                    $this->_root_file_path = $tmpFile;
+                    return $tmpFile;
                 }
+            }
 
-                //Если файл вообще существует и он еще не скачивался
-                if ($this->isFileExists) {
-                    $runtimeDir = \Yii::getAlias('@runtime/import-csv/');
-                    FileHelper::createDirectory($runtimeDir);
+            //Если файл вообще существует и он еще не скачивался
+            if ($this->isFileExists) {
+                $runtimeDir = \Yii::getAlias('@runtime/import-csv/');
+                FileHelper::createDirectory($runtimeDir);
 
-                    $client = new Client();
-                    $response = $client->createRequest()
-                        ->setUrl($this->file_path)
-                        ->send();
+                $client = new Client();
+                $response = $client->createRequest()
+                    ->setUrl($this->file_path)
+                    ->send();
 
-                    if ($response->isOk) {
-                        $this->_root_file_path = $tmpFile;
+                if ($response->isOk) {
+                    $this->_root_file_path = $tmpFile;
 
-                        $fp = fopen($this->_root_file_path, "w"); // ("r" - считывать "w" - создавать "a" - добовлять к тексту),мы создаем файл
-                        fwrite($fp, $response->content);
-                        fclose($fp);
-                    } else {
-                        print_r($response->content);die;
-                    }
+                    $fp = fopen($this->_root_file_path, "w"); // ("r" - считывать "w" - создавать "a" - добовлять к тексту),мы создаем файл
+                    fwrite($fp, $response->content);
+                    fclose($fp);
+                } else {
+                    print_r($response->content);die;
                 }
             }
         }
